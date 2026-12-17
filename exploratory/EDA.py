@@ -145,4 +145,126 @@ fig.text(0.5, 0.01,
          ha="center", fontsize=9)
 fig.tight_layout(rect=(0, 0.07, 1, 1))
 plt.show()
+
 # %%
+# (d) Hora do dia dos cliques, em UTC e em Brasília (UTC-3, deslocamento fixo)
+ts_utc = pd.to_datetime(df["click_timestamp"], unit="ms")
+ts_br = ts_utc - pd.Timedelta(hours=3)
+
+cont_utc = ts_utc.dt.hour.value_counts().reindex(range(24), fill_value=0)
+cont_br = ts_br.dt.hour.value_counts().reindex(range(24), fill_value=0)
+
+# Validações: soma bate e Brasília[h] == UTC[(h+3) % 24]  ->  roll de -3
+assert cont_utc.sum() == cont_br.sum() == len(df)
+assert (cont_br.to_numpy() == np.roll(cont_utc.to_numpy(), -3)).all()
+
+vale_utc, vale_br = cont_utc.idxmin(), cont_br.idxmin()
+print(f"cliques | vale em UTC: {vale_utc}h | vale em Brasília: {vale_br}h")
+print(f"cliques | pico em UTC: {cont_utc.idxmax()}h | pico em Brasília: {cont_br.idxmax()}h")
+
+
+def barras_dois_relogios(cont_utc, cont_br, ylabel, titulo):
+    """Dois painéis (UTC e Brasília) com o mesmo eixo y; o vale em vermelho."""
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.5), sharey=True)
+    for ax, cont, nome in [(axes[0], cont_utc, "UTC"), (axes[1], cont_br, "Brasília (UTC−3)")]:
+        cores = ["red" if h == cont.idxmin() else "steelblue" for h in cont.index]
+        ax.bar(cont.index, cont.values, color=cores)
+        ax.set_title(f"{nome}: vale às {cont.idxmin()}h")
+        ax.set_xlabel("Hora do dia")
+        ax.set_xticks(range(24))
+        ax.tick_params(axis="x", labelsize=8)
+    axes[0].set_ylabel(ylabel)
+    fig.suptitle(titulo)
+    fig.tight_layout()
+    plt.show()
+
+
+barras_dois_relogios(
+    cont_utc, cont_br, "Nº de cliques",
+    f"O vale de cliques cai às {vale_br}h em Brasília e às {vale_utc}h em UTC: "
+    "os timestamps dos cliques estão em UTC",
+)
+
+# %%
+# (d) Hora do dia de created_at_ts: UMA linha por artigo clicado, nos dois relógios.
+# Vale só como INDÍCIO: hora de publicação e hora de leitura são comportamentos
+# diferentes e podem estar defasadas por motivos reais.
+artigos_clicados = meta[meta["article_id"].isin(df["click_article_id"].unique())]
+assert len(artigos_clicados) == df["click_article_id"].nunique()   # 45.542
+assert artigos_clicados["article_id"].is_unique                    # sem repetição
+
+ts_ca_utc = pd.to_datetime(artigos_clicados["created_at_ts"], unit="ms")
+ts_ca_br = ts_ca_utc - pd.Timedelta(hours=3)
+
+cont_ca_utc = ts_ca_utc.dt.hour.value_counts().reindex(range(24), fill_value=0)
+cont_ca_br = ts_ca_br.dt.hour.value_counts().reindex(range(24), fill_value=0)
+
+assert cont_ca_utc.sum() == cont_ca_br.sum() == len(artigos_clicados)
+assert (cont_ca_br.to_numpy() == np.roll(cont_ca_utc.to_numpy(), -3)).all()
+
+vale_ca_utc, vale_ca_br = cont_ca_utc.idxmin(), cont_ca_br.idxmin()
+print(f"criação | vale em UTC: {vale_ca_utc}h | vale em Brasília: {vale_ca_br}h")
+print(f"criação | pico em UTC: {cont_ca_utc.idxmax()}h | pico em Brasília: {cont_ca_br.idxmax()}h")
+
+barras_dois_relogios(
+    cont_ca_utc, cont_ca_br, "Nº de artigos publicados",
+    f"Publicação: vale às {vale_ca_br}h em Brasília e às {vale_ca_utc}h em UTC "
+    f"({len(artigos_clicados)} artigos clicados)",
+)
+
+# %%
+# INVESTIGAÇÃO: degrau seco em 3,0 h na idade do artigo (item c)
+# Hipótese: created_at_ts seria o relógio de Brasília gravado como se fosse UTC.
+# PREVISÃO (escrita antes de rodar): degrau em ~3,0 h para artigos criados ANTES de
+# 15/10/2017 00:00 e em ~2,0 h para os criados DEPOIS (horário de verão, UTC-2).
+# Tolerância: ±0,25 h. Se bater nos dois grupos, confirma; se não, a hipótese cai.
+# CRITÉRIO DO DEGRAU (fixado antes): histograma de 10 min entre 0 e 24 h; o degrau é
+# o início da primeira faixa cuja contagem passa de 10% do pico.
+#
+# RESULTADO: antes = 3,00 h (bateu); depois = 2,33 h (não bateu), e o degrau principal
+# continua em 3 h no gráfico. Hipótese rejeitada.
+# DECISÃO: manter created_at_ts sem correção. Anomalia investigada, não explicada.
+
+# idade BRUTA: o item (c) zerou as negativas, o teste precisa da medida original
+cliques_meta["idade_bruta"] = (
+    (cliques_meta["click_timestamp"] - cliques_meta["created_at_ts"]) / 3_600_000
+)
+
+# corte no valor BRUTO: 15/10 00:00 tratado como UTC (o relógio local pulou de 00:00 para 01:00)
+CORTE = pd.Timestamp("2017-10-15 00:00:00").value // 1_000_000   # ns -> ms
+assert CORTE == 1508025600000
+cliques_meta["grupo_verao"] = np.where(cliques_meta["created_at_ts"] >= CORTE, "depois", "antes")
+
+
+def posicao_degrau(idades):
+    """Início da primeira faixa de 10 min (0–24 h) com contagem > 10% do pico."""
+    bordas = np.arange(0, 24 + 1e-9, 1 / 6)
+    contagem, bordas = np.histogram(idades, bins=bordas)
+    primeira = np.argmax(contagem > 0.10 * contagem.max())
+    return bordas[primeira]
+
+
+previsto = {"antes": 3.0, "depois": 2.0}
+for g in ["antes", "depois"]:
+    sub = cliques_meta[cliques_meta["grupo_verao"] == g]
+    degrau = posicao_degrau(sub["idade_bruta"])
+    bateu = abs(degrau - previsto[g]) <= 0.25
+    print(f"{g:7s} | artigos: {sub['click_article_id'].nunique():6d} | cliques: {len(sub):8d} "
+          f"| degrau: {degrau:.2f} h | previsto: {previsto[g]:.1f} h | {'BATEU' if bateu else 'NÃO BATEU'}")
+
+# %%
+# Visual da investigação: as duas distribuições de idade (0–8 h), normalizadas
+fig, ax = plt.subplots(figsize=(9, 4.5))
+for g, cor in [("antes", "steelblue"), ("depois", "darkorange")]:
+    idades_g = cliques_meta.loc[cliques_meta["grupo_verao"] == g, "idade_bruta"]
+    ax.hist(idades_g[(idades_g >= 0) & (idades_g <= 8)], bins=48, density=True,
+            histtype="step", lw=2, color=cor, label=f"criados {g} de 15/10")
+ax.axvline(3, color="steelblue", ls=":")
+ax.axvline(2, color="darkorange", ls=":")
+ax.set_xlabel("Idade do artigo no clique (horas)")
+ax.set_ylabel("Densidade")
+ax.set_title("O degrau fica em 3 h antes e depois do horário de verão")
+ax.legend()
+plt.show()
+# %%
+
