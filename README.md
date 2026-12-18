@@ -17,6 +17,17 @@ exploratory/
   explore_artigos.py            # exploração dos artigos e embeddings
 ```
 
+## Limitações conhecidas dos dados
+
+- **Idade do artigo com incerteza de ~3 h.** Os cliques estão em UTC, mas o `created_at_ts`
+  tem um degrau seco em 3,0 h na idade (quase ninguém clica nas 3 primeiras horas). A hipótese
+  de que seria o relógio de Brasília gravado como UTC foi testada com previsão fixada antes e
+  rejeitada pelo critério (degrau de 3,00 h antes de 15/10/2017 e 2,33 h depois, previsto 2,0 h),
+  com sinal parcial. A causa não foi explicada e o `created_at_ts` foi mantido sem correção.
+  O impacto prático estimado é pequeno (o recall do pool mudaria cerca de 0,7 pp).
+- **Pouco tráfego por hora nas janelas de teste.** 11/10 teve 236.722 cliques e 12/10 (feriado)
+  teve 121.290; 15/10 (domingo) teve 95.520 e 16/10 teve 191.512. Dias fortes e fracos se misturam.
+
 ## Como rodar
 
 ### 1. Clonar
